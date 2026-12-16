@@ -439,6 +439,83 @@ body::before {
     }
 }
 
+/* --- Spelling bee --- */
+body:not(.spelling-mode) .spelling-only,
+body.spelling-mode .math-only {
+    display: none;
+}
+.list-container,
+.speak-row {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.list-container {
+    margin-top: 12px;
+}
+.speak-row {
+    margin-bottom: 14px;
+}
+.list-btn,
+.speak-btn {
+    padding: 7px 14px;
+    font-family: inherit;
+    font-size: 0.95em;
+    font-weight: 700;
+    color: var(--text-color);
+    background: var(--key-bg);
+    border: none;
+    border-radius: 999px;
+    box-shadow: 0 3px 0 var(--key-depth);
+    cursor: pointer;
+    transition: transform 0.08s, box-shadow 0.08s;
+}
+.speak-btn {
+    font-size: 1em;
+    background: var(--field-bg);
+}
+.list-btn.active,
+#say-btn {
+    color: #fff;
+    background: var(--accent-color);
+    box-shadow: 0 3px 0 var(--accent-color-hover);
+}
+.list-btn:active,
+.speak-btn:active,
+#say-btn:active {
+    transform: translateY(3px);
+    box-shadow: none;
+}
+body.spelling-mode #question-text {
+    font-size: 1.5em;
+    margin-bottom: 12px;
+}
+body.spelling-mode .answer-display {
+    font-size: 1.9em;
+    overflow-wrap: anywhere;
+}
+.letterpad {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.letter-row {
+    display: flex;
+    justify-content: center;
+    gap: 5px;
+}
+/* 10 keys and 9 gaps fill the top row */
+.letterpad .numpad-btn {
+    flex: 0 1 calc((100% - 45px) / 10);
+    padding: 12px 0;
+    font-size: 1.3em;
+    border-radius: 10px;
+}
+.letterpad .numpad-btn.wide {
+    flex-basis: calc((100% - 45px) / 10 * 1.6);
+}
+
 /* --- Menu --- */
 .menu-btn {
     width: 42px;
@@ -779,6 +856,7 @@ body.dark-mode[data-theme="candy"]  { --body-bg-start: #2a1020; --body-bg-end: #
     .header-top { gap: 8px; }
     .header-top h1 { font-size: 1.2em; }
     #level { font-size: 0.78em; padding: 3px 9px; }
+    .speak-btn { padding: 7px 10px; }
 }
 @media (max-width: 360px) {
     .menu-container { flex: 0 0 auto; }

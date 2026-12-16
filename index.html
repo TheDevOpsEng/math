@@ -16,7 +16,7 @@
                     <span id="level">Level 1</span>
                     <div class="daily-note" id="daily" hidden></div>
                 </div>
-                <h1><span id="buddy" aria-hidden="true"></span> <span class="title-text">Math Quest</span></h1>
+                <h1><span id="buddy" aria-hidden="true"></span> <span class="title-text" id="title-text">Math Quest</span></h1>
                 <div class="menu-container">
                     <button type="button" class="menu-btn" id="menu-toggle-btn" aria-label="Menu" aria-haspopup="true" aria-expanded="false" aria-controls="menu-dropdown">☰</button>
                     <div class="menu-dropdown" id="menu-dropdown">
@@ -41,7 +41,9 @@
                 <button type="button" class="op-btn" data-operation="multiplication" aria-label="Multiplication" aria-pressed="false">×</button>
                 <button type="button" class="op-btn" data-operation="division" aria-label="Division" aria-pressed="false">÷</button>
                 <button type="button" class="op-btn" data-operation="pemdas" aria-label="Order of operations" aria-pressed="false">( )</button>
+                <button type="button" class="op-btn" data-operation="spelling" aria-label="Spelling bee" aria-pressed="false">🐝</button>
             </div>
+            <div class="list-container spelling-only" id="list-container" role="group" aria-label="Word list"></div>
         </div>
 
         <!-- Main Game Area -->
@@ -51,12 +53,18 @@
             </div>
             <div class="question-card" id="question-card" aria-live="polite">
                 <span id="question-text"></span>
+                <div class="speak-row spelling-only">
+                    <button type="button" class="speak-btn" id="say-btn">🔊 Say it</button>
+                    <button type="button" class="speak-btn" id="slow-btn">🐢 Slow</button>
+                    <button type="button" class="speak-btn" id="sentence-btn">📖 Sentence</button>
+                </div>
                 <div class="answer-display" id="answer-display"></div>
                 <div class="feedback-text" id="feedback-text"></div>
                 <div class="combo-badge" id="combo-badge" hidden></div>
             </div>
             <div class="input-area">
-                <div class="numpad-container" id="numpad">
+                <div class="letterpad spelling-only" id="letterpad"></div>
+                <div class="numpad-container math-only" id="numpad">
                     <button type="button" class="numpad-btn" data-key="1">1</button>
                     <button type="button" class="numpad-btn" data-key="2">2</button>
                     <button type="button" class="numpad-btn" data-key="3">3</button>
@@ -88,6 +96,7 @@
     <div id="confetti" aria-hidden="true"></div>
     <div id="toast-container" role="status" aria-live="polite"></div>
 
+    <script src="words.js"></script>
     <script src="script.js"></script>
 </body>
 </html>

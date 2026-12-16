@@ -18,8 +18,31 @@ document.addEventListener("DOMContentLoaded", () => {
     const WEAK_CHANCE = 0.35;       // chance a question slot replays a tricky fact
     const MASTER_STREAK = 3;        // correct in a row needed to master a fact
     const MASTER_BONUS = 10;
+    const SPELL_WRONG_FEEDBACK_MS = 3000; // Time to study the correct spelling
+    const MAX_WORD_LENGTH = 20;
+    const WORD_RATE = 0.85;
+    const SLOW_RATE = 0.5;
 
-    const VALID_OPERATIONS = ["addition", "subtraction", "multiplication", "division", "pemdas"];
+    // Word lists from words.js. Answers ignore capitals and accents ("piñata" is typed "pinata").
+    const toKey = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    const SPELLING_LISTS = {};
+    for (const [name, entries] of Object.entries(window.SPELLING_WORDS || {})) {
+        const words = [];
+        for (const entry of Array.isArray(entries) ? entries : []) {
+            const [raw, sentence] = Array.isArray(entry) ? entry : [entry];
+            const spellings = String(raw ?? "").split(/\s+or\s+/i).map((s) => s.trim()).filter(Boolean);
+            const accepted = spellings.map(toKey);
+            if (!/^[a-z]+$/.test(accepted[0] ?? "") || accepted[0].length > MAX_WORD_LENGTH) {
+                console.warn(`Skipping "${raw}" in ${name}: only letters a-z, up to ${MAX_WORD_LENGTH}`);
+                continue;
+            }
+            words.push({ word: spellings[0], accepted, sentence: sentence ? String(sentence) : "" });
+        }
+        if (words.length) SPELLING_LISTS[name] = words;
+    }
+    const LIST_NAMES = Object.keys(SPELLING_LISTS);
+
+    const VALID_OPERATIONS = ["addition", "subtraction", "multiplication", "division", "pemdas", ...(LIST_NAMES.length ? ["spelling"] : [])];
     const OP_SYMBOLS = { addition: "+", subtraction: "-", multiplication: "×", division: "÷" };
     const COMMUTATIVE = new Set(["addition", "multiplication"]);
 
@@ -67,10 +90,12 @@ document.addEventListener("DOMContentLoaded", () => {
     let weakFacts = {};     // tricky facts the player has missed, keyed by fact
     let masteredFacts = 0;
     let roundCoins = 0;
+    let spellingList = LIST_NAMES[0];
+    let spellingDeck = [];  // words left before the list repeats
 
     // --- ACHIEVEMENTS & PERSISTENT STATE ---
     let unlockedAchievements = new Set();
-    let totalProblemsSolved = { pemdas: 0 };
+    let totalProblemsSolved = { pemdas: 0, spelling: 0 };
 
     // --- SOUND ---
     let audioCtx = null;
@@ -111,6 +136,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const coinsEl = $("coins");
     const buddyEl = $("buddy");
     const toastContainer = $("toast-container");
+    const letterpad = $("letterpad");
+    const listContainer = $("list-container");
+    const titleTextEl = $("title-text");
+    const sentenceBtn = $("sentence-btn");
 
     // Achievements Definition
     const achievements = {
@@ -124,11 +153,15 @@ document.addEventListener("DOMContentLoaded", () => {
         mathWhiz: { big: true, name: "Math Whiz", icon: "🧙‍♂️", description: "Reach Level 10", condition: () => level >= 10 },
         scholar: { name: "Scholar", icon: "🎓", description: "Master 5 tricky facts", condition: () => masteredFacts >= 5 },
         pemdasPro: { name: "PEMDAS Pro", icon: "🧮", description: "Solve 20 PEMDAS problems", condition: () => totalProblemsSolved.pemdas >= 20 },
+        spellingBee: { name: "Spelling Bee", icon: "🐝", description: "Spell 20 words correctly", condition: () => totalProblemsSolved.spelling >= 20 },
     };
 
     // --- HELPERS ---
     const randInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
     const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+    const isSpelling = () => currentOperation === "spelling";
+    // Spelling questions all share one prompt, so they are told apart by word
+    const questionId = (q) => q.word ?? q.text;
 
     const comboMultiplier = (n) => Math.min(MAX_COMBO, 1 + Math.floor(n / COMBO_STEP));
 
@@ -272,7 +305,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // --- WEAK SPOTS (tricky facts get replayed until mastered) ---
     function factLabel(f) {
-        return `${f.a} ${OP_SYMBOLS[f.op]} ${f.b}`;
+        return f.op === "spelling" ? f.word : `${f.a} ${OP_SYMBOLS[f.op]} ${f.b}`;
     }
 
     // Builds a question for a basic operation from its two operands
@@ -300,9 +333,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function pickWeakQuestion(op) {
-        const candidates = Object.values(weakFacts).filter((f) => f.op === op);
+        const candidates = Object.values(weakFacts).filter((f) => f.op === op && (op !== "spelling" || f.list === spellingList));
         if (candidates.length === 0) return null;
         const f = pick(candidates);
+        if (op === "spelling") return findSpellingQuestion(f.list, f.word);
         let { a, b } = f;
         if (COMMUTATIVE.has(op) && Math.random() < 0.5) [a, b] = [b, a];
         return buildQuestion(op, a, b);
@@ -336,13 +370,19 @@ document.addEventListener("DOMContentLoaded", () => {
         const clean = {};
         if (!raw || typeof raw !== "object") return clean;
         for (const f of Object.values(raw)) {
+            const ok = f && Number.isInteger(f.ok) && f.ok >= 0 && f.ok < MASTER_STREAK ? f.ok : 0;
+            if (f && f.op === "spelling") {
+                // Drops words that were removed from words.js
+                const q = findSpellingQuestion(f.list, f.word);
+                if (q) clean[q.factKey] = { ...q.fact, ok };
+                continue;
+            }
             if (!f || !(f.op in OP_SYMBOLS)) continue;
             const { a, b } = f;
             if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 1) continue;
             if (f.op === "division" && a % b !== 0) continue;
             if (f.op === "subtraction" && a < b) continue;
             const q = buildQuestion(f.op, a, b);
-            const ok = Number.isInteger(f.ok) && f.ok >= 0 && f.ok < MASTER_STREAK ? f.ok : 0;
             clean[q.factKey] = { ...q.fact, ok };
         }
         const keys = Object.keys(clean);
@@ -376,9 +416,106 @@ document.addEventListener("DOMContentLoaded", () => {
         try { localStorage.setItem(key, value); } catch { /* storage unavailable */ }
     }
 
+    // --- SPELLING BEE ---
+    function buildSpellingQuestion(list, { word, accepted, sentence }) {
+        const letters = accepted[0];
+        return {
+            text: "🐝 Spell the word",
+            word, accepted, sentence,
+            answer: word,
+            type: "spelling",
+            hint: `It has ${letters.length} letters and starts with "${letters[0].toUpperCase()}".`,
+            factKey: `spelling:${list}:${word}`,
+            fact: { op: "spelling", list, word },
+        };
+    }
+
+    function findSpellingQuestion(list, word) {
+        const entry = SPELLING_LISTS[list]?.find((e) => e.word === word);
+        return entry ? buildSpellingQuestion(list, entry) : null;
+    }
+
+    // Deals every word in the list once before any repeats
+    function nextSpellingQuestion() {
+        if (spellingDeck.length === 0) {
+            spellingDeck = [...SPELLING_LISTS[spellingList]];
+            for (let i = spellingDeck.length - 1; i > 0; i--) {
+                const j = randInt(0, i);
+                [spellingDeck[i], spellingDeck[j]] = [spellingDeck[j], spellingDeck[i]];
+            }
+        }
+        return buildSpellingQuestion(spellingList, spellingDeck.pop());
+    }
+
+    const currentQuestion = () => questions[currentQuestionIndex];
+
+    // Reads text aloud with the browser's built-in voice
+    function speak(text, rate = WORD_RATE) {
+        if (!text || !window.speechSynthesis) return;
+        if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = "en-US";
+        utterance.rate = rate;
+        speechSynthesis.speak(utterance);
+    }
+
+    function buildLetterpad() {
+        const makeKey = (key, label) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "numpad-btn";
+            btn.dataset.key = key;
+            btn.textContent = label;
+            return btn;
+        };
+        for (const row of ["qwertyuiop", "asdfghjkl", "zxcvbnm"]) {
+            const rowEl = document.createElement("div");
+            rowEl.className = "letter-row";
+            rowEl.append(...[...row].map((ch) => makeKey(ch, ch)));
+            letterpad.append(rowEl);
+        }
+        const backspace = makeKey("backspace", "⌫");
+        backspace.classList.add("function", "wide");
+        backspace.setAttribute("aria-label", "Backspace");
+        letterpad.lastElementChild.append(backspace);
+    }
+
+    function buildListButtons() {
+        for (const name of LIST_NAMES) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "list-btn";
+            btn.dataset.list = name;
+            btn.textContent = name;
+            listContainer.append(btn);
+        }
+        if (!LIST_NAMES.length) operationsContainer.querySelector('[data-operation="spelling"]').remove();
+    }
+
+    function setActiveList(name) {
+        spellingList = LIST_NAMES.includes(name) ? name : LIST_NAMES[0];
+        listContainer.querySelectorAll(".list-btn").forEach((btn) => {
+            const active = btn.dataset.list === spellingList;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-pressed", String(active));
+        });
+    }
+
+    function handleListChange(e) {
+        const btn = e.target.closest(".list-btn");
+        if (!btn) return;
+        if (btn.dataset.list !== spellingList) spellingDeck = [];
+        setActiveList(btn.dataset.list);
+        saveProgress();
+        generateNewRound();
+    }
+
     // --- INITIALIZATION ---
     function initializeGame() {
         loadProgress();
+        buildLetterpad();
+        buildListButtons();
+        setActiveList(spellingList);
         setActiveOperation(currentOperation);
         applyEquipped();
         applyDarkModePreference();
@@ -392,6 +529,11 @@ document.addEventListener("DOMContentLoaded", () => {
     // --- EVENT LISTENERS ---
     function addEventListeners() {
         numpad.addEventListener("click", handleNumpadClick);
+        letterpad.addEventListener("click", handleNumpadClick);
+        listContainer.addEventListener("click", handleListChange);
+        $("say-btn").addEventListener("click", () => speak(currentQuestion()?.word));
+        $("slow-btn").addEventListener("click", () => speak(currentQuestion()?.word, SLOW_RATE));
+        sentenceBtn.addEventListener("click", () => speak(currentQuestion()?.sentence));
         submitBtn.addEventListener("click", checkAnswer);
         menuToggleBtn.addEventListener("click", () => setMenuOpen(!menuDropdown.classList.contains("show")));
         document.addEventListener("click", closeMenuOnClickOutside);
@@ -417,6 +559,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (isLocked) return;
         if (key === "backspace") {
             currentAnswer = currentAnswer.slice(0, -1);
+        } else if (isSpelling()) {
+            if (!/^[a-z]$/i.test(key) || currentAnswer.length >= MAX_WORD_LENGTH) return;
+            currentAnswer += key.toLowerCase();
         } else if (key === ".") {
             if (currentAnswer.includes(".") || currentAnswer.length >= MAX_ANSWER_LENGTH) return;
             currentAnswer += currentAnswer === "" ? "0." : ".";
@@ -461,7 +606,8 @@ document.addEventListener("DOMContentLoaded", () => {
         // Let the menu and its items handle their own keyboard activation
         if (e.target.closest && e.target.closest(".menu-container")) return;
 
-        if (/^\d$/.test(e.key) || e.key === ".") {
+        const isAnswerKey = isSpelling() ? /^[a-z]$/i.test(e.key) : /^\d$/.test(e.key) || e.key === ".";
+        if (isAnswerKey) {
             resumeAudio();
             pressKey(e.key);
         } else if (e.key === "Backspace") {
@@ -495,6 +641,8 @@ document.addEventListener("DOMContentLoaded", () => {
             btn.classList.toggle("active", active);
             btn.setAttribute("aria-pressed", String(active));
         });
+        document.body.classList.toggle("spelling-mode", isSpelling());
+        titleTextEl.textContent = isSpelling() ? "Spelling Bee" : "Math Quest";
     }
 
     // --- QUESTION LOGIC ---
@@ -513,13 +661,13 @@ document.addEventListener("DOMContentLoaded", () => {
         for (let i = 0; i < QUESTIONS_PER_ROUND; i++) {
             // Sometimes replay a fact the player has missed before
             let q = Math.random() < WEAK_CHANCE ? pickWeakQuestion(currentOperation) : null;
-            if (q && seen.has(q.text)) q = null;
+            if (q && seen.has(questionId(q))) q = null;
             let attempts = 0;
-            while (!q || (seen.has(q.text) && attempts < 20)) {
+            while (!q || (seen.has(questionId(q)) && attempts < 20)) {
                 q = generateSingleQuestion(currentOperation);
                 attempts++;
             }
-            seen.add(q.text);
+            seen.add(questionId(q));
             questions.push(q);
         }
         currentQuestionIndex = 0;
@@ -547,6 +695,8 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             case "pemdas":
                 return generatePemdasQuestion();
+            case "spelling":
+                return nextSpellingQuestion();
             case "addition":
             default:
                 return buildQuestion("addition", randInt(1, 10 * level), randInt(1, 10 * level));
@@ -587,6 +737,11 @@ document.addEventListener("DOMContentLoaded", () => {
         answerDisplayEl.textContent = " ";
         feedbackEl.textContent = "";
         updateProgressBar();
+        if (question.word) {
+            sentenceBtn.hidden = !question.sentence;
+            // While a dialog is up, the word is read when it closes instead
+            if (!modalOpen) speak(question.word);
+        }
     }
 
     function endRound() {
@@ -600,7 +755,8 @@ document.addEventListener("DOMContentLoaded", () => {
         addCoins(stars * 5 + (isPerfect ? 10 : 0));
 
         const starText = "⭐".repeat(stars) + "☆".repeat(3 - stars);
-        const weak = Object.values(weakFacts).slice(-3).map(factLabel);
+        const inThisMode = (f) => (isSpelling() ? f.op === "spelling" && f.list === spellingList : f.op !== "spelling");
+        const weak = Object.values(weakFacts).filter(inThisMode).slice(-3).map(factLabel);
         const weakLine = weak.length ? `\nKeep practicing: ${weak.join(", ")}` : "";
         showMessage(
             isPerfect ? "🌟 Perfect Round!" : "Round Complete!",
@@ -620,7 +776,7 @@ document.addEventListener("DOMContentLoaded", () => {
         isLocked = true;
 
         const question = questions[currentQuestionIndex];
-        const isCorrect = Number(currentAnswer) === question.answer;
+        const isCorrect = question.word ? question.accepted.includes(currentAnswer) : Number(currentAnswer) === question.answer;
         questionCardEl.classList.add(isCorrect ? "correct" : "incorrect");
 
         const dailyNote = recordPlayToday();
@@ -658,13 +814,14 @@ document.addEventListener("DOMContentLoaded", () => {
         saveProgress();
         updateProgressBar(currentQuestionIndex + 1);
 
+        const wrongMs = question.word ? SPELL_WRONG_FEEDBACK_MS : WRONG_FEEDBACK_MS;
         feedbackTimeout = setTimeout(() => {
             feedbackTimeout = null;
             questionCardEl.classList.remove("correct", "incorrect");
             isLocked = false;
             currentQuestionIndex++;
             displayCurrentQuestion();
-        }, isCorrect ? FEEDBACK_MS : WRONG_FEEDBACK_MS);
+        }, isCorrect ? FEEDBACK_MS : wrongMs);
     }
 
     // --- UI & STATE UPDATES ---
@@ -722,6 +879,7 @@ document.addEventListener("DOMContentLoaded", () => {
             totalCorrect, perfectRounds, dailyStreak, daysPlayed, lastPlayedDate,
             coins, ownedItems: Array.from(ownedItems), equipped, weakFacts, masteredFacts,
             operation: currentOperation,
+            spellingList,
         }));
     }
 
@@ -738,8 +896,8 @@ document.addEventListener("DOMContentLoaded", () => {
                         ? saved.unlockedAchievements.filter((id) => id in achievements)
                         : []
                 );
-                const pemdas = saved.totalProblemsSolved?.pemdas;
-                totalProblemsSolved = { pemdas: isCount(pemdas) ? pemdas : 0 };
+                const { pemdas, spelling } = saved.totalProblemsSolved || {};
+                totalProblemsSolved = { pemdas: isCount(pemdas) ? pemdas : 0, spelling: isCount(spelling) ? spelling : 0 };
                 totalCorrect = isCount(saved.totalCorrect) ? saved.totalCorrect : 0;
                 perfectRounds = isCount(saved.perfectRounds) ? saved.perfectRounds : 0;
                 dailyStreak = isCount(saved.dailyStreak) ? saved.dailyStreak : 0;
@@ -755,6 +913,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 weakFacts = sanitizeWeakFacts(saved.weakFacts);
                 masteredFacts = isCount(saved.masteredFacts) ? Math.floor(saved.masteredFacts) : 0;
                 if (VALID_OPERATIONS.includes(saved.operation)) currentOperation = saved.operation;
+                if (LIST_NAMES.includes(saved.spellingList)) spellingList = saved.spellingList;
             }
         } catch {
             // Corrupted save data: fall back to defaults
@@ -899,6 +1058,7 @@ document.addEventListener("DOMContentLoaded", () => {
         modalOpen = false;
         messageModal.style.display = "none";
         if (lastFocusedEl && document.contains(lastFocusedEl)) lastFocusedEl.focus();
+        if (isSpelling() && !isLocked) speak(currentQuestion()?.word);
     }
 
     // --- DARK MODE & MUTE ---
